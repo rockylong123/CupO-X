@@ -88,3 +88,13 @@ jobs:
           path: dist/CupO-X-windows-x64-private.zip
           retention-days: 7
           if-no-files-found: error
+
+      - name: Publish Windows build as Release asset
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: video-info-build
+          name: CupO-X Windows (video info build)
+          body: Windows x64 build from branch feat/media-info-sheet with in-player video information sheet.
+          files: dist/CupO-X-windows-x64-private.zip
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
