@@ -2064,6 +2064,10 @@ class _PlayerPageState extends State<PlayerPage> {
       _toggleMute();
       return KeyEventResult.handled;
     }
+    if (key == LogicalKeyboardKey.keyI) {
+      unawaited(_showMediaInfoSheet());
+      return KeyEventResult.handled;
+    }
     if (isBackKey) {
       if (_isDesktop && _isDesktopFullscreen) {
         _toggleDesktopFullscreen();
@@ -2210,6 +2214,245 @@ class _PlayerPageState extends State<PlayerPage> {
       _isModalSheetOpen = false;
       _restoreFocusAfterModalClosed();
     }
+  }
+
+  /// Media information sheet: codec / resolution / fps / bitrate / pixel format /
+  /// color metadata, sourced from media_kit's live PlayerState (libmpv), plus
+  /// the local proxy's real-time download speed for reference.
+  Future<void> _showMediaInfoSheet() async {
+    if (_isModalSheetOpen) return;
+    final player = _player;
+    final state = player?.state;
+    final videoParams = state?.videoParams;
+    final audioParams = state?.audioParams;
+    final videoTrack = state?.track.video;
+    final audioTrack = state?.track.audio;
+    final allVideoTracks = state?.tracks.video ?? const <VideoTrack>[];
+    final allAudioTracks = state?.tracks.audio ?? const <AudioTrack>[];
+
+    // Resolution: prefer decoder videoParams, fall back to demux track.
+    final int? vw = (videoParams?.w ?? 0) > 0 ? videoParams!.w : videoTrack?.w;
+    final int? vh = (videoParams?.h ?? 0) > 0 ? videoParams!.h : videoTrack?.h;
+    final String resolution = (vw != null && vh != null && vw > 0 && vh > 0)
+        ? '$vw × $vh'
+        : '未知';
+
+    final String codec = (videoTrack?.codec ?? '').trim().isNotEmpty
+        ? videoTrack!.codec!.trim()
+        : '未知';
+    final double? fps = videoTrack?.fps;
+    final String fpsText = (fps != null && fps > 0)
+        ? '${fps.toStringAsFixed(2)} fps'
+        : '未知';
+
+    // Video bitrate: demux-bitrate from libmpv, may be absent on live/HLS streams.
+    final int? videoBitrate = videoTrack?.bitrate;
+    final String videoBitrateText = (videoBitrate != null && videoBitrate > 0)
+        ? _formatBitrate(videoBitrate.toDouble())
+        : '源未提供';
+
+    final String pixelFormat = (videoParams?.pixelformat ?? '').trim().isNotEmpty
+        ? videoParams!.pixelformat!.trim()
+        : '未知';
+    final String hwPixelFormat =
+        (videoParams?.hwPixelformat ?? '').trim().isNotEmpty
+            ? videoParams!.hwPixelformat!.trim()
+            : '未启用';
+
+    final String colormatrix = (videoParams?.colormatrix ?? '').trim();
+    final String primaries = (videoParams?.primaries ?? '').trim();
+    final String gamma = (videoParams?.gamma ?? '').trim();
+    final String colorLevels = (videoParams?.colorlevels ?? '').trim();
+    final String colorSpace = [
+      if (colormatrix.isNotEmpty) '矩阵 $colormatrix',
+      if (primaries.isNotEmpty) '色域 $primaries',
+      if (gamma.isNotEmpty) '伽马 $gamma',
+      if (colorLevels.isNotEmpty) '范围 $colorLevels',
+    ].join(' · ');
+    final String hdrStatus = _detectHdrStatus(
+      primaries: primaries,
+      gamma: gamma,
+      light: videoParams?.light,
+    );
+
+    // Audio info from the active audio track + libmpv audio params.
+    final String audioCodec = (audioTrack?.codec ?? '').trim().isNotEmpty
+        ? audioTrack!.codec!.trim()
+        : '未知';
+    final String audioChannels =
+        (audioTrack?.channels ?? '').trim().isNotEmpty
+            ? audioTrack!.channels!.trim()
+            : (audioTrack?.channelscount != null
+                ? '${audioTrack!.channelscount} 声道'
+                : '未知');
+    final String audioSampleRate = (audioTrack?.samplerate != null &&
+            audioTrack!.samplerate! > 0)
+        ? '${audioTrack.samplerate} Hz'
+        : ((audioParams?.sampleRate != null && audioParams!.sampleRate! > 0)
+            ? '${audioParams.sampleRate} Hz'
+            : '未知');
+    final int? audioBitrate = audioTrack?.bitrate;
+    final String audioBitrateText = (audioBitrate != null && audioBitrate > 0)
+        ? _formatBitrate(audioBitrate.toDouble())
+        : '源未提供';
+
+    final String proxySpeed = _formatSpeed(_proxySpeedBps);
+    final int videoTrackCount = allVideoTracks
+        .where((t) => t.id != 'auto' && t.id != 'no')
+        .length;
+    final int audioTrackCount = allAudioTracks
+        .where((t) => t.id != 'auto' && t.id != 'no')
+        .length;
+
+    _isModalSheetOpen = true;
+    try {
+      await showModalBottomSheet<void>(
+        context: context,
+        backgroundColor: CupoColors.surface,
+        isScrollControlled: true,
+        builder: (ctx) {
+          Widget sectionTitle(String title) => Padding(
+                padding: const EdgeInsets.only(top: 14, bottom: 4),
+                child: Text(
+                  title,
+                  style: const TextStyle(
+                    color: CupoColors.gold,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              );
+
+          Widget row(String label, String value) => Padding(
+                padding: const EdgeInsets.symmetric(vertical: 5),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SizedBox(
+                      width: 76,
+                      child: Text(
+                        label,
+                        style: const TextStyle(
+                          color: CupoColors.textMuted,
+                          fontSize: 12.5,
+                        ),
+                      ),
+                    ),
+                    Expanded(
+                      child: Text(
+                        value,
+                        style: const TextStyle(
+                          color: CupoColors.textPrimary,
+                          fontSize: 12.5,
+                          height: 1.4,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      '视频信息',
+                      style: TextStyle(
+                        color: CupoColors.textPrimary,
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      '数据来自 libmpv 实时解码状态，部分网络流不提供码率/帧率标注',
+                      style: TextStyle(
+                        color: CupoColors.textMuted,
+                        fontSize: 11.5,
+                      ),
+                    ),
+                    sectionTitle('视频'),
+                    row('分辨率', resolution),
+                    row('编码', codec),
+                    row('帧率', fpsText),
+                    row('码率', videoBitrateText),
+                    row('像素格式', pixelFormat),
+                    row('硬解格式', hwPixelFormat),
+                    row('色彩空间', colorSpace.isEmpty ? '未知' : colorSpace),
+                    row('HDR', hdrStatus),
+                    row('视频轨', '$videoTrackCount 条'),
+                    sectionTitle('音频'),
+                    row('编码', audioCodec),
+                    row('声道', audioChannels),
+                    row('采样率', audioSampleRate),
+                    row('码率', audioBitrateText),
+                    row('音轨数', '$audioTrackCount 条'),
+                    sectionTitle('网络与线路'),
+                    row('实时下载', proxySpeed.isEmpty ? '—' : proxySpeed),
+                    row('当前线路',
+                        _qualityLabel.isEmpty ? '默认' : _qualityLabel),
+                    const SizedBox(height: 12),
+                    const Text(
+                      '注：码率为片源标注值，HLS / 直播流常不提供；'
+                      '实时下载速度是本机代理的传输速率，仅供参考，不等于视频码率。',
+                      style: TextStyle(
+                        color: CupoColors.textMuted,
+                        fontSize: 11,
+                        height: 1.4,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Center(
+                      child: CupoFocusPill(
+                        label: '关闭',
+                        selected: false,
+                        autofocus: true,
+                        fontSize: 12.5,
+                        onSelect: () => Navigator.of(ctx).pop(),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      );
+    } finally {
+      _isModalSheetOpen = false;
+      _restoreFocusAfterModalClosed();
+    }
+  }
+
+  String _formatBitrate(double bitsPerSecond) {
+    if (bitsPerSecond <= 0) return '未提供';
+    if (bitsPerSecond >= 1000000) {
+      return '${(bitsPerSecond / 1000000).toStringAsFixed(2)} Mbps';
+    }
+    return '${(bitsPerSecond / 1000).round()} kbps';
+  }
+
+  String _detectHdrStatus({
+    required String primaries,
+    required String gamma,
+    String? light,
+  }) {
+    final p = primaries.toLowerCase();
+    final g = gamma.toLowerCase();
+    final l = (light ?? '').toLowerCase();
+    if (g.contains('smpte2084') ||
+        g.contains('arib-std-b67') ||
+        l.contains('hlg')) {
+      return 'HDR（PQ / HLG）';
+    }
+    if (p.contains('bt2020')) return 'BT.2020 广色域（SDR 或 HDR 未标注）';
+    if (p.isNotEmpty || g.isNotEmpty) return 'SDR';
+    return '未知';
   }
 
   Future<void> _showSpeedSheet() async {
@@ -3460,6 +3703,12 @@ class _PlayerPageState extends State<PlayerPage> {
                               ),
                               const SizedBox(width: 8),
                             ],
+                            _OsdPillButton(
+                              key: const ValueKey('player_osd_media_info_btn'),
+                              label: '视频信息',
+                              onTap: _showMediaInfoSheet,
+                            ),
+                            const SizedBox(width: 8),
                             _OsdPillButton(
                               key: const ValueKey('player_osd_tracks_btn'),
                               label: '音轨/字幕',
